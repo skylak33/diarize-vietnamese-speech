@@ -1,230 +1,130 @@
-# Vietnamese Speaker Diarization with ECAPA-TDNN
+# Диаризация вьетнамской речи
 
-Исследовательский pipeline диаризации вьетнамской речи:
-
-```text
-audio -> Silero VAD -> ECAPA-TDNN embeddings -> clustering -> postprocessing -> RTTM
-```
-
-Проект разделяет две задачи: speaker verification (`EER`, `minDCF`) и speaker
-diarization (`DER`). Основная метрика диаризации — corpus-level DER, рассчитанный
-через `pyannote.metrics`.
-
-## Текущий статус
-
-- Production defaults не менялись по результатам исследовательских ablation.
-- Зафиксированный checkpoint: `exps/exp1/model/model_0034.model`.
-- SHA256 checkpoint:
-  `58f3b402afa1de3c0a2543e845267146544be7ba74cad1a38cb4d26303afd325`.
-- ECAPA `Bottle2neck` использует совместимый с checkpoint порядок
-  `Conv -> ReLU -> BatchNorm`.
-- ViYT-Diar уже многократно использовался для exploratory analysis и не считается
-  независимым test set для выбора параметров.
-- DataHive-разметка получена channel-wise VAD и является silver reference, а не
-  вручную подтверждённой ground truth.
-- В целевом ручном аудите 24 подозрительных DataHive overlap-фрагментов 23
-  подтвердили одновременную речь двух людей; в `vi_000004_01` речь была только
-  слева, а справа присутствовал шум. Это проверка выборки, не всего корпуса.
-
-## Структура репозитория
-
-- `models/` — ECAPA-TDNN и AAM-Softmax.
-- `train/` — Dolly/VLSP loaders, augmentation и обучение.
-- `diarize/` — VAD, embeddings, clustering, postprocessing и RTTM.
-- `eval/` — EER/minDCF и diarization DER.
-- `experiments/` — воспроизводимые benchmark и diagnostic scripts.
-- `configs/` — проверяемые конфигурации.
-- `tests/` — CPU unit/regression tests на локальных fixtures.
-- `docs/` — подробные протоколы и исследовательские отчёты.
+Система определяет интервалы речи и присваивает каждому интервалу метку говорящего внутри записи. На вход подаётся аудиофайл, на выходе получается [RTTM](https://github.com/nryant/dscore#rttm). Имена участников и образцы их голосов заранее не нужны.
 
 ## Установка
 
-Рекомендуется Python 3.11 или 3.12. Сначала установите согласованные сборки
-`torch` и `torchaudio` для CPU либо своей версии CUDA, затем остальные зависимости:
+Для локального запуска подойдёт Python 3.11. Команды выполняются из корня репозитория. Пример для CPU использует совместимые сборки PyTorch и torchaudio.
 
 ```bash
 python -m venv .venv
-# Linux/macOS
 source .venv/bin/activate
-# Windows PowerShell
-# .venv\Scripts\Activate.ps1
+python -m pip install "torch<3" "torchaudio<3" --index-url https://download.pytorch.org/whl/cpu
+python -m pip install -r requirements.txt
+```
 
-pip install -r requirements-dev.txt
+В PowerShell активируйте окружение командой `.\.venv\Scripts\Activate.ps1`. Для GPU установите сборки PyTorch и torchaudio под свою версию CUDA. При `--device auto` программа использует доступный GPU или переходит на CPU.
+
+## Запуск на одной записи
+
+Положите запись в `data/example.wav`. Для базового варианта достаточно весов `exps/exp1/model/model_0034.model` из репозитория. Дополнительная контрольная точка `model_0082.model` хранится в Git LFS. Для её загрузки используйте `git lfs pull --include="exps/exp1/model/model_0082.model"`.
+
+```bash
+python -m diarize.pipeline data/example.wav --model exps/exp1/model/model_0034.model --output results/example.rttm
+```
+
+Если известно точное число участников, можно задать его явно. Для спектральной кластеризации двух голосов выполните
+
+```bash
+python -m diarize.pipeline data/example.wav --model exps/exp1/model/model_0034.model --method spectral --n_speakers 2 --output results/example_k2.rttm
+```
+
+## Архитектура и методы
+
+1. [Silero VAD](diarize/vad.py) выделяет речь в монофоническом сигнале с частотой 16 кГц. Порог равен 0,5, минимальная длительность речи составляет 250 мс, минимальная пауза — 100 мс.
+2. [ECAPA-TDNN](models/ecapa_tdnn.py) извлекает нормированные векторы из окон длиной 1,5 с с шагом 0,75 с. Участки короче 0,5 с пропускаются.
+3. [Кластеризатор](diarize/cluster.py) группирует окна по голосам. При автоматическом выборе допускается до десяти групп.
+4. [Постобработка](diarize/pipeline.py) разделяет перекрытия соседних окон, сглаживает метки и объединяет смежные реплики. Одна метка на момент времени ограничивает точность на одновременной речи. Число голосов в RTTM после сглаживания может уменьшиться.
+
+| Метод | Параметры командной строки | Выбор числа групп |
+|---|---|---|
+| Fixed AHC | `--method ahc --threshold 0.65` | Разрез дерева по среднему косинусному расстоянию. Чем ниже порог, тем меньше допустимых слияний |
+| Adaptive AHC | `--method ahc --count_estimator adaptive_ahc` | Разрез по скачку расстояний слияния |
+| Robust Adaptive AHC | `--method ahc --count_estimator adaptive_ahc_robust` | Оценка фоновых зазоров после исключения максимального |
+| Spectral | `--method spectral` | Выбор числа групп по силуэту |
+| NME-SC | `--method nme_sc` | Поиск связности графа и числа групп по спектральным зазорам |
+
+Базовый режим использует Fixed AHC с порогом 0,65. Полные параметры приведены в [конфигурации](configs/diarization_default.yaml). Для эксперимента с объединением кластеров после AHC предусмотрен отдельный [профиль](configs/diarization_confidence_aware_experimental.yaml), подключаемый через `--config`.
+
+## Оценка диаризации
+
+Для одной записи укажите эталонный и предсказанный RTTM с одинаковым идентификатором записи.
+
+```bash
+python -m eval.der --hyp results/example.rttm --ref data/reference/example.rttm --collar 0.25
+```
+
+Для корпуса поместите гипотезы и эталоны в отдельные каталоги.
+
+```bash
+python -m eval.der --hyp_dir results/rttm --ref_dir data/reference --collar 0.25 --output results/der.json --csv results/der.csv
+```
+
+DER вычисляется как сумма секунд пропусков, ложных тревог и неверного назначения говорящего, делённая на эталонное время всех говорящих. По корпусу сначала суммируются времена. Параметр `--collar` задаёт ширину исключаемой области вокруг эталонной границы в `pyannote.metrics`. Перекрытия учитываются по умолчанию. Флаг `--skip_overlap` задаёт отдельный протокол.
+
+## Сравнение кластеризаторов
+
+В `data/audio` и `data/reference` должны совпадать идентификаторы аудиозаписей и RTTM. Для каждого запуска используйте новый каталог вывода. Следующая команда печатает план пяти конфигураций без загрузки модели или данных.
+
+```bash
+python -m experiments.run_diarization_experiments --experiment clustering_count --audio_dir data/audio --ref_rttm_dir data/reference --output_dir results/clustering --threshold 0.75 --vad_min_silence_ms 200 --seed 42 --dry_run
+```
+
+Для выполнения на своих записях уберите `--dry_run`. Параметры примера соответствуют серии ViYT-Diar в таблице ниже. Сводка сохраняется в `results.csv`, сведения о запуске — в `experiment_manifest.json`. Для сравнения проверяйте ревизию кода, контрольную сумму весов, состав записей, настройки VAD и протокол оценки.
+
+### Диагностические результаты
+
+В таблице приведён корпусный DER в процентах для полного конвейера с автоматической оценкой числа голосов. Во всех трёх сериях использованы `model_0034`, порог Fixed AHC 0,75, резервный порог адаптивных методов 0,75, `collar=0.25` и учёт перекрытий. Сравнивать методы следует внутри одного столбца.
+
+| Кластеризатор | ViYT-Diar, 100 записей | Синтетика, 150 разговоров | DataHive, 8 разговоров |
+|---|---:|---:|---:|
+| Fixed AHC | 15,12 | **4,63** | 13,99 |
+| Adaptive AHC | 13,77 | 6,89 | 26,20 |
+| Robust Adaptive AHC | **13,01** | 8,61 | 31,15 |
+| Spectral | 16,65 | 8,51 | 9,97 |
+| NME-SC | 19,96 | 20,89 | **9,70** |
+
+- [ViYT-Diar](https://huggingface.co/datasets/tuanduy1612/ViYT-Diar) использовался при выборе параметров. В серии `c32530b` минимальная пауза VAD составляла 200 мс.
+- [Синтетические разговоры](configs/synthetic_vietnamese_benchmark.json) составлены из отдельных реплик без намеренного наложения голосов. Представлена отложенная часть серии `7c0b94d`.
+- [DataHive](configs/natural_vietnamese_benchmark.json) содержит в этом опыте только двух участников на запись. В серии `0c87d4d` границы эталона получены автоматически по раздельным каналам, минимальная пауза VAD составляла 100 мс.
+
+Robust AHC снизил DER на ViYT-Diar и увеличил его на двух других наборах. Правильное количество кластеров само по себе не гарантирует, что реплики распределены между говорящими верно. Результаты относятся к указанным историческим сериям.
+
+## Верификация и обучение
+
+Проверка говорящего использует пары высказываний. Для VLSP подготовьте список без заголовка в формате `wav1,wav2,label` с путями относительно `--audio_root`. Программа оценивает все пары, вычисляет EER и minDCF.
+
+```bash
+python -m eval.eer --model_path exps/exp1/model/model_0034.model --dataset vlsp --trials data/public_test.csv --trials_format vlsp --audio_root data/public_test --output results/eer.json
+```
+
+Для дообучения на VLSP подготовьте UTF-8-файл с идентификатором говорящего и относительным путём к записи, разделёнными табуляцией. Укажите число классов своей выборки. В примере задано 1015 выходов классификатора.
+
+```bash
+python -m train.run --dataset vlsp --n_class 1015 --metadata_path data/training_metadata.txt --audio_base data/audio --initial_model exps/exp1/model/model_0034.model --save_path exps/vlsp --batch_size 256 --n_cpu 0 --seed 42
+```
+
+`--initial_model` переносит веса энкодера и создаёт новый классификатор. Для другой обучающей выборки используйте отдельный `--save_path`. При продолжении обучения из контрольной точки состояние оптимизатора сбрасывается.
+
+## Ноутбуки Kaggle
+
+[Верификация VLSP](kaggle/ECAPA_Kaggle.ipynb) и [диаризация ViYT-Diar](kaggle/ViYT_Diar_DER.ipynb) используют исходники той же ревизии, что и проект. Соберите входной ZIP из отслеживаемых файлов Git.
+
+```bash
+git archive --format=zip --output=kaggle/project.zip HEAD models train eval diarize utils experiments configs tests kaggle/ECAPA_Kaggle.ipynb kaggle/ViYT_Diar_DER.ipynb requirements.txt requirements-dev.txt pytest.ini exps/exp1/model/model_0034.model
+```
+
+Подключите распакованный архив к ноутбуку как входные данные. Для VLSP дополнительно нужен корпус с опубликованным списком пар. Для ViYT-Diar требуется сеть. Режим `oracle` использует число говорящих из эталона и служит для диагностики.
+
+## Тестирование
+
+```bash
+python -m pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-`--device auto` использует CUDA при наличии, иначе CPU. `--device cuda` завершает
-работу с ошибкой, если CUDA недоступна. CI не скачивает checkpoints или датасеты и
-проверяет только CPU-совместимую логику.
+Для быстрой проверки на синтетических записях без скачивания корпусов используйте `python -m pytest -q tests/test_synthetic_conversation_generator.py tests/test_synthetic_benchmark.py`. Тесты проверяют формирование записей, временную разметку и агрегирование ошибок.
 
-## Диаризация
+Исходные корпуса, промежуточные разметки и отчёты храните локально. Для результатов предусмотрены `results/` и `local_results/`, для вспомогательных файлов — `.research/`, `.artifacts/` и `.local/`. Перед распространением данных проверяйте условия соответствующего корпуса.
 
-Fixed-threshold AHC:
-
-```bash
-python diarize/pipeline.py audio.wav \
-  --model exps/exp1/model/model_0034.model \
-  --method ahc --threshold 0.65 --device auto --seed 42 \
-  --output results/audio.rttm
-```
-
-Spectral clustering с известным числом спикеров:
-
-```bash
-python diarize/pipeline.py audio.wav \
-  --model exps/exp1/model/model_0034.model \
-  --method spectral --n_speakers 2 \
-  --output results/audio.rttm
-```
-
-Основные defaults: VAD threshold `0.5`, embedding window `1.5 s`, step `0.75 s`,
-максимум `10` спикеров. AHC threshold — cosine distance: меньший threshold обычно
-сохраняет больше кластеров. Pipeline выдаёт одну speaker label на момент времени и
-не моделирует overlap отдельным детектором.
-
-Adaptive AHC доступен только opt-in:
-
-```bash
-python diarize/pipeline.py audio.wav \
-  --model exps/exp1/model/model_0034.model \
-  --method ahc --threshold 0.75 --count_estimator adaptive_ahc_robust \
-  --output results/audio.rttm
-```
-
-Experimental confidence-aware merging is opt-in after Fixed AHC:
-
-```bash
-python diarize/pipeline.py audio.wav \
-  --model exps/exp1/model/model_0034.model \
-  --config configs/diarization_confidence_aware_experimental.yaml \
-  --output results/audio.rttm
-
-## Оценка
-
-Один RTTM:
-
-```bash
-python eval/der.py --hyp results/audio.rttm --ref data/reference/audio.rttm
-```
-
-Корпус с collar `0.25 s`:
-
-```bash
-python eval/der.py \
-  --hyp_dir results/rttm --ref_dir data/reference_rttm \
-  --collar 0.25 --output results/der_results.json \
-  --csv results/der_results.csv
-```
-
-По умолчанию reference overlap учитывается. `--skip_overlap` исключает его только
-явно. Corpus rates агрегируются по сумме секунд компонентов, а не усреднением DER
-по записям.
-
-Speaker verification по явному trials-файлу:
-
-```bash
-python eval/eer.py \
-  --model_path exps/exp1/model/model_0034.model \
-  --dataset vlsp --trials /path/to/public_test_trials.txt \
-  --audio_root /path/to/public_test_audio --device auto \
-  --output results/vlsp_eer.json
-```
-
-Trials оцениваются целиком. Training split не используется как скрытая замена test.
-
-## Обучение
-
-Dolly pretraining:
-
-```bash
-python train/run.py --dataset dolly --n_class 152 \
-  --save_path exps/dolly --max_epoch 80 --device auto --seed 42
-```
-
-VLSP fine-tuning с переносом encoder:
-
-```bash
-python train/run.py --dataset vlsp --n_class 1015 \
-  --save_path exps/vlsp \
-  --initial_model exps/exp1/model/model_0034.model \
-  --metadata_path /path/to/training_metadata.txt \
-  --audio_base /path/to/audio_root --device auto --seed 42
-```
-
-`--initial_model` переносит encoder и создаёт новый classifier. Возобновление
-обучения остаётся weight-only: optimizer state не сохраняется, поэтому побитовый
-resume не заявляется.
-
-## Сохранённые benchmark-результаты
-
-Результаты ниже получены в разных условиях и не образуют единого cross-corpus
-рейтинга.
-
-| Dataset | Fixed AHC 0.75 DER | Robust AHC DER | Ограничение |
-|---|---:|---:|---|
-| ViYT-Diar | 15.124% | 13.013% | reused exploratory test |
-| Synthetic Vietnamese holdout | 4.630% | 8.609% | синтетические разговоры из реальной речи |
-| Natural DataHive | 13.995% | 31.149% | 8 записей, K=2, silver reference |
-
-На DataHive Robust иногда выбирает статистически выраженный hierarchy gap, но
-получает плохое speaker partition. Критический пример `vi_000004`: initial AHC
-`K=4`, final postprocessed `K=2`, initial partition ARI около `0.001`. Поэтому
-speaker-count accuracy, partition quality и влияние postprocessing всегда
-сообщаются раздельно.
-
-Ручное прослушивание 24 выбранных overlap-фрагментов подтвердило reference в 23
-случаях и выявило один ложный overlap из-за шума правого канала. Эта локальная
-ошибка не объясняет крупные Robust AHC regressions.
-
-## Диагностика разбиений и устойчивости
-
-Все команды используют сохранённые артефакты и не меняют production defaults:
-
-```bash
-# Создать/проверить локальный embedding cache. Повторно использует совместимый cache.
-python experiments/cache_natural_diagnostic_embeddings.py --device auto
-
-# Partition quality, AHC merges, oracle cut diagnostics и компактные figures.
-python experiments/analyze_ahc_merge_quality.py
-
-# Angular noise, ordered subsampling, short prefixes и synthetic controls.
-python experiments/analyze_clustering_stability.py
-
-# Silver-reference signal audit; excerpts остаются локальными.
-python experiments/audit_silver_reference.py --write-excerpts
-
-# Сопоставление механизмов ошибок без прямого сравнения DER разных корпусов.
-python experiments/compare_partition_failure_mechanisms.py
-```
-
-Результаты сохраняются в `results/partition_quality_stability/`:
-
-```text
-embedding_cache_verified/
-partition_quality/
-hierarchy/
-stability/
-silver_reference_audit/
-cross_dataset/
-figures/
-report.md
-```
-
-Reference labels используются только после inference для diagnostics. Oracle cut
-sweep показывает ёмкость уже построенной иерархии и не является production rule.
-
-## Проверка изменений
-
-```bash
-python -m pytest -q
-python -m compileall diarize eval experiments tests
-git diff --check
-```
-
-Для публикации сохраняйте git commit, SHA256 checkpoint и source, dataset revision,
-effective config, scoring protocol, hashes audio/reference и manifest использованных
-embedding caches.
-
-## Лицензия
-
-См. [`LICENSE.md`](LICENSE.md).
+[Лицензия проекта](LICENSE.md)

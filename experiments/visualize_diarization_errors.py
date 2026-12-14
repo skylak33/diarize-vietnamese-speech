@@ -105,10 +105,8 @@ def _load_manifest(path):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, epilog=(
-        'Use --speaker_count_status undercount for all undercount cases. '
-        'Priority correct-count IDs: 98EV6H0ZRlU, B5rLHPUJ8qc, jxTaydBnwIg, XSC94UbpoRQ. '
-        'Reference-review IDs: C4HFERLpRfI, Uaq5N3FbQb4, ed0Vt0NxJUI.'))
+    parser = argparse.ArgumentParser(
+        description=__doc__, epilog='Repeat --recording_id to select multiple recordings.')
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('--diagnostics')
     source.add_argument('--review_manifest', help=(

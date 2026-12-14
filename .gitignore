@@ -1,10 +1,45 @@
-НИР.pdf
-
+# Python environments and generated caches
 .venv/
-results/
 __pycache__/
 *.py[cod]
 .pytest_cache/
 /pytest-cache-files-*/
-IMPLEMENTATION_NOTES.md
-/docs
+.ipynb_checkpoints/
+
+# Local experiments and datasets
+/.research/
+/.local/
+/.artifacts/
+/local_results/
+results/
+/audit/
+/reports/
+/data/
+/exps/*/model/*.model
+/exps/*/model/*.model.speakers.json
+/exps/*/run_config.json
+/exps/*/score.txt
+/exps/pretrain.model
+/kaggle/*.zip
+/kaggle/*_local_*.ipynb
+/audit_*_report.md
+
+# Local notes and manuscripts
+/docs/
+/manuscript/
+/NIR_SPbGU*/
+/НИР.pdf
+/НИР_СПбГУ*
+/Deep learning based speaker recognition tutorial_Ruijie.pdf
+/IMPLEMENTATION_NOTES.md
+/AGENTS.md
+/CLAUDE.md
+/.claude/
+/.codex/
+/.codegraph/
+/.mcp.json
+/opencode.jsonc
+/.vscode/
+.env
+.env.*
+!.env.example
