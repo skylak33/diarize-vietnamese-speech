@@ -7,8 +7,6 @@ from pathlib import Path
 from eval.der import evaluate_annotations, load_rttm
 from utils.provenance import sha256
 
-REVIEW_IDS = ('C4HFERLpRfI', 'Uaq5N3FbQb4', 'ed0Vt0NxJUI')
-
 
 def validate_baseline(directory, manifest, records):
     """Reject incomparable baselines and recompute their metrics from saved RTTM."""

@@ -95,12 +95,15 @@ def test_notebook_inference_scoring_and_report(tmp_path, monkeypatch, mode):
     from diarize import pipeline
     from eval.der import evaluate_annotations
 
-    file_id = 'C4HFERLpRfI'  # synthetic fixture, not the real recording
+    file_id = 'synthetic_dialogue'
     audio, ref, hyp = [tmp_path / name for name in ('audio', 'reference', 'hypothesis')]
     for directory in (audio, ref, hyp):
         directory.mkdir()
     namespace = {'sha256': sha256}
     exec(code_cells()['configuration'], namespace)
+    assert namespace['REVIEW_IDS'] == ()
+    if mode == 'oracle':
+        namespace['REVIEW_IDS'] = (file_id,)
     exec(code_cells()['export-helper'], namespace)
     data = row(file_id)
     data.update(timestamps_start=[0., 2.], timestamps_end=[2., 4.])
@@ -127,6 +130,9 @@ def test_notebook_inference_scoring_and_report(tmp_path, monkeypatch, mode):
     assert namespace['traces'][file_id]['requested_n_speakers'] == (2 if mode == 'oracle' else None)
     assert json.loads((tmp_path / 'manifest.json').read_text())['status'] == 'complete'
     assert (tmp_path / 'diagnostics.csv').is_file()
+    review = tmp_path / 'manual_review.csv'
+    assert review.exists() == (mode == 'oracle')
     if mode == 'oracle':
+        assert file_id in review.read_text(encoding='utf-8')
         comparison = json.loads((tmp_path / 'automatic_vs_oracle.json').read_text())
         assert comparison[0]['delta'] < 0

@@ -16,17 +16,6 @@ from diarize.embedding_diagnostics import (classify_reference_windows,
 from eval.der import load_rttm
 
 
-CORRECT_COUNT_IDS = {"98EV6H0ZRlU", "B5rLHPUJ8qc", "jxTaydBnwIg", "XSC94UbpoRQ"}
-UNDERCOUNT_IDS = {
-    "Hx0j-Oc18do", "9lm02QThHjo", "sVPA0POzHFQ", "IZxOT44FKsU",
-    "HTwksOmzTsc", "kmP3mlKeGRY", "_5qHkZ0miYY", "XJG-o9BK4To",
-    "lDvnabH6iyY", "kkPMThxTwq0", "hRYWiO-zi5s", "kBbOVOaU6cc",
-    "LNdIO_4fRuI", "sxOvp1cgE14",
-}
-OVERCOUNT_IDS = {"jE9ZB-zqEgs"}
-TARGET_IDS = tuple(sorted(CORRECT_COUNT_IDS | UNDERCOUNT_IDS | OVERCOUNT_IDS))
-
-
 def _labels(stage):
     return np.asarray(stage.get("labels", stage), dtype=int)
 

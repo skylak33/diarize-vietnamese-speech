@@ -12,8 +12,6 @@ OBSERVATIONS = {
     'speaker_assignment', 'boundary_error', 'vad_miss', 'vad_false_alarm',
     'possible_mixed_embedding', 'reference_issue', 'unknown',
 }
-CORRECT_COUNT_REVIEW_IDS = ('98EV6H0ZRlU', 'B5rLHPUJ8qc', 'jxTaydBnwIg', 'XSC94UbpoRQ')
-REFERENCE_REVIEW_IDS = ('C4HFERLpRfI', 'Uaq5N3FbQb4', 'ed0Vt0NxJUI')
 
 
 def _merged_intervals(segments):
