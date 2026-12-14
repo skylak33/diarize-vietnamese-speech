@@ -74,8 +74,6 @@ python -m experiments.run_diarization_experiments --experiment clustering_count 
 
 ### Диагностические результаты
 
-В таблице приведён корпусный DER в процентах для полного конвейера с автоматической оценкой числа голосов. Во всех трёх сериях использованы `model_0034`, порог Fixed AHC 0,75, резервный порог адаптивных методов 0,75, `collar=0.25` и учёт перекрытий. Сравнивать методы следует внутри одного столбца.
-
 | Кластеризатор | ViYT-Diar, 100 записей | Синтетика, 150 разговоров | DataHive, 8 разговоров |
 |---|---:|---:|---:|
 | Fixed AHC | 15,12 | **4,63** | 13,99 |
@@ -90,41 +88,5 @@ python -m experiments.run_diarization_experiments --experiment clustering_count 
 
 Robust AHC снизил DER на ViYT-Diar и увеличил его на двух других наборах. Правильное количество кластеров само по себе не гарантирует, что реплики распределены между говорящими верно. Результаты относятся к указанным историческим сериям.
 
-## Верификация и обучение
-
-Проверка говорящего использует пары высказываний. Для VLSP подготовьте список без заголовка в формате `wav1,wav2,label` с путями относительно `--audio_root`. Программа оценивает все пары, вычисляет EER и minDCF.
-
-```bash
-python -m eval.eer --model_path exps/exp1/model/model_0034.model --dataset vlsp --trials data/public_test.csv --trials_format vlsp --audio_root data/public_test --output results/eer.json
-```
-
-Для дообучения на VLSP подготовьте UTF-8-файл с идентификатором говорящего и относительным путём к записи, разделёнными табуляцией. Укажите число классов своей выборки. В примере задано 1015 выходов классификатора.
-
-```bash
-python -m train.run --dataset vlsp --n_class 1015 --metadata_path data/training_metadata.txt --audio_base data/audio --initial_model exps/exp1/model/model_0034.model --save_path exps/vlsp --batch_size 256 --n_cpu 0 --seed 42
-```
-
-`--initial_model` переносит веса энкодера и создаёт новый классификатор. Для другой обучающей выборки используйте отдельный `--save_path`. При продолжении обучения из контрольной точки состояние оптимизатора сбрасывается.
-
-## Ноутбуки Kaggle
-
-[Верификация VLSP](kaggle/ECAPA_Kaggle.ipynb) и [диаризация ViYT-Diar](kaggle/ViYT_Diar_DER.ipynb) используют исходники той же ревизии, что и проект. Соберите входной ZIP из отслеживаемых файлов Git.
-
-```bash
-git archive --format=zip --output=kaggle/project.zip HEAD models train eval diarize utils experiments configs tests kaggle/ECAPA_Kaggle.ipynb kaggle/ViYT_Diar_DER.ipynb requirements.txt requirements-dev.txt pytest.ini exps/exp1/model/model_0034.model
-```
-
-Подключите распакованный архив к ноутбуку как входные данные. Для VLSP дополнительно нужен корпус с опубликованным списком пар. Для ViYT-Diar требуется сеть. Режим `oracle` использует число говорящих из эталона и служит для диагностики.
-
-## Тестирование
-
-```bash
-python -m pip install -r requirements-dev.txt
-python -m pytest -q
-```
-
-Для быстрой проверки на синтетических записях без скачивания корпусов используйте `python -m pytest -q tests/test_synthetic_conversation_generator.py tests/test_synthetic_benchmark.py`. Тесты проверяют формирование записей, временную разметку и агрегирование ошибок.
-
-Исходные корпуса, промежуточные разметки и отчёты храните локально. Для результатов предусмотрены `results/` и `local_results/`, для вспомогательных файлов — `.research/`, `.artifacts/` и `.local/`. Перед распространением данных проверяйте условия соответствующего корпуса.
 
 [Лицензия проекта](LICENSE.md)
