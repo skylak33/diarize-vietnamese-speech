@@ -1,1 +1,2 @@
 exps/exp1/model/model_0082.model filter=lfs diff=lfs merge=lfs -text
+/models/*.model filter=lfs diff=lfs merge=lfs -text
