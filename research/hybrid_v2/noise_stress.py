@@ -128,6 +128,38 @@ def control_clips(wave, seed):
         yield f"awgn_{db}dB", (mixed / max(1., np.abs(mixed).max())).astype(np.float32)
 
 
+def output_speaker_count(hyp, duration):
+    if not np.isfinite(duration) or duration <= 0:
+        raise ValueError("Invalid control duration")
+    speakers = set()
+    for start, end, speaker in hyp:
+        if not np.isfinite(start) or not np.isfinite(end) or end <= start:
+            raise ValueError("Invalid control prediction interval")
+        if max(0., start) < min(duration, end):
+            speakers.add(speaker)
+    return len(speakers)
+
+
+def control_counts(rows):
+    seen = set()
+    candidates = false_splits = missing = 0
+    for row in rows:
+        key = (row["corpus"], row["recording"])
+        if key in seen:
+            raise ValueError("Duplicate control recording within system/condition/collar")
+        seen.add(key)
+        count = row["output_speakers"]
+        if not isinstance(count, (int, np.integer)) or count < 0:
+            raise ValueError("Invalid output speaker count")
+        candidates += int(row["split_decision"] == "split")
+        false_splits += int(count > 1)
+        missing += int(count == 0)
+    return dict(control_recordings=len(seen), splits=candidates,
+                splits_semantics="accepted_candidate_shared_across_systems_not_output_splits",
+                split_candidates_accepted=candidates,
+                false_split_recordings=false_splits, no_speaker_recordings=missing)
+
+
 def single_control(cases, args, encoder, segmenter):
     from hashlib import sha256
     from .assets import checked, waveform, read_rttm, rttm
@@ -152,19 +184,19 @@ def single_control(cases, args, encoder, segmenter):
             raise ValueError("Not a single-speaker control")
         for system in SYSTEMS:
             hyp = load_hyp(args.output / "rttm" / system, row["key"])
-            for collar in COLLARS:
+            for collar in dict.fromkeys(COLLARS):
                 results.append(dict(evaluate(row, ref, hyp, collar, system), condition=condition,
-                                    clip_sha256=digest, split_decision=decision))
+                                    clip_sha256=digest, split_decision=decision,
+                                    output_speakers=output_speaker_count(hyp, row["duration"])))
     _write(args.output, "per_recording", results)
     aggregate = []
     for condition in ("clean", "awgn_5dB", "awgn_10dB"):
-        for collar in COLLARS:
+        for collar in dict.fromkeys(COLLARS):
             for system in SYSTEMS:
                 group = [r for r in results if r["condition"] == condition and r["collar"] == collar
                          and r["system"] == system]
                 aggregate.append(dict(condition=condition, collar=collar, system=system,
-                                      splits=sum(r["split_decision"] == "split" for r in group),
-                                      **_aggregate(group)))
+                                      **control_counts(group), **_aggregate(group)))
     _write(args.output, "aggregate", aggregate)
 
 

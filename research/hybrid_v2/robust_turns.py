@@ -9,6 +9,8 @@ from .selection import LOCAL, SILERO, apply_policy, policies
 
 
 SYSTEMS = ("v2", "v2_overlap", "v2_noise", "v2_guarded", "v2_joint")
+COMPONENT_SYSTEMS = tuple(f"ablation_s{s}_o{o}_f{f}"
+                          for s in (0, 1) for o in (0, 1) for f in (0, 1))
 
 
 def _cos(a, b):
@@ -230,8 +232,8 @@ def recurrent(primary, local, duration, act):
                                 distant=remote, bridges=bridges)
 
 
-def variants(streams, wave, embeddings, windows, activity, cfg):
-    """Five paired hypotheses from the same observation streams, no scoring inputs."""
+def variants(streams, wave, embeddings, windows, activity, cfg, *, component_ablation=False):
+    """Legacy outputs plus optional same-primary split/overlap/floor factorial arms."""
     duration = len(wave) / 16000
     decisions, trace = policies(streams, duration, cfg)
     baseline, info = apply_policy(streams, duration, decisions, trace, "refine_agreement")
@@ -251,6 +253,24 @@ def variants(streams, wave, embeddings, windows, activity, cfg):
         joint, combined = recurrent(fixed, local, duration, activity)
     quiet = floor_intervals(power, streams[SILERO], duration)
     combined = dict(combined, floor_candidate_s=sum(b-a for a, b, _ in quiet))
-    return (dict(v2=baseline, v2_overlap=overlap, v2_noise=trim(noise, quiet, duration),
-                 v2_guarded=joint, v2_joint=trim(joint, quiet, duration)),
-            dict(selected=info["selected"], split=split, overlap=details, joint=combined))
+    outputs = dict(v2=baseline, v2_overlap=overlap, v2_noise=trim(noise, quiet, duration),
+                   v2_guarded=joint, v2_joint=trim(joint, quiet, duration))
+    report = dict(selected=info["selected"], split=split, overlap=details, joint=combined)
+    if component_ablation:
+        stages = {(0, 0): primary, (1, 0): fixed, (0, 1): overlap, (1, 1): joint}
+        arms = {}
+        for s in (0, 1):
+            for o in (0, 1):
+                for f in (0, 1):
+                    name = f"ablation_s{s}_o{o}_f{f}"
+                    hyp = stages[s, o]
+                    if f:
+                        hyp = outputs["v2_joint"] if (s, o) == (1, 1) else trim(hyp, quiet, duration)
+                    outputs[name] = list(hyp)
+                    arms[name] = dict(split=bool(s), recurrent_overlap=bool(o), floor_trim=bool(f))
+        report["component_ablation"] = dict(
+            baseline="ablation_s0_o0_f0", primary_selected=selected,
+            stage_order=["guarded_split", "recurrent_overlap", "floor_trim"],
+            historical_v2="v2", full_joint="ablation_s1_o1_f1", arms=arms,
+        )
+    return outputs, report

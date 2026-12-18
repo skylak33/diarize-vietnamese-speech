@@ -64,3 +64,32 @@ def test_pooled_variants_do_not_inflate_group_count(tmp_path):
         stress.summarize(results[:-1], tmp_path)
     with pytest.raises(ValueError, match="Duplicate"):
         stress.summarize(results + results[:1], tmp_path)
+
+
+
+def test_control_counts_separate_candidate_and_actual_output():
+    base = dict(corpus="control", recording="one", split_decision="split")
+    untouched = stress.control_counts([dict(base, output_speakers=1)])
+    changed = stress.control_counts([dict(base, output_speakers=2)])
+    assert untouched["split_candidates_accepted"] == changed["split_candidates_accepted"] == 1
+    assert untouched["false_split_recordings"] == 0
+    assert changed["false_split_recordings"] == 1
+    assert untouched["splits"] == 1
+    assert "not_output_splits" in untouched["splits_semantics"]
+    assert stress.control_counts([dict(base, output_speakers=0)])["no_speaker_recordings"] == 1
+    with pytest.raises(ValueError, match="Duplicate"):
+        stress.control_counts([dict(base, output_speakers=1)] * 2)
+    with pytest.raises(ValueError, match="speaker count"):
+        stress.control_counts([dict(base, output_speakers=float("nan"))])
+
+
+def test_control_output_count_clips_to_scored_duration():
+    hyp = [(-2., -1., "before"), (0., 3., "a"), (5., 8., "a"),
+           (9., 12., "b"), (10., 11., "after")]
+    assert stress.output_speaker_count(hyp, 10.) == 2
+    assert stress.output_speaker_count([], 10.) == 0
+    for bad in ([(0., float("nan"), "a")], [(1., 1., "a")]):
+        with pytest.raises(ValueError, match="interval"):
+            stress.output_speaker_count(bad, 10.)
+    with pytest.raises(ValueError, match="duration"):
+        stress.output_speaker_count([], float("inf"))
