@@ -1,0 +1,42 @@
+{
+  "base": "4caee73a80583a0bb27925216e7c308884dd9448",
+  "seed": 42,
+  "step_fraction": 0.25,
+  "min_clean": 0.5,
+  "max_clean": 1.5,
+  "min_single_probability": 0.55,
+  "reject_similarity": 0.25,
+  "temporal_weight": 0.25,
+  "min_link": 0.1,
+  "profiles": {
+    "primary": [
+      "ViYT-Diar",
+      "ViNatural_manual_EAF",
+      "ELAN_review_rev2",
+      "ViMD_noise",
+      "synthetic_clean",
+      "vi-sommelier-v0-oriA"
+    ]
+  },
+  "collars": [
+    0,
+    0.25
+  ],
+  "backends": [
+    "ahc",
+    "nme",
+    "robust",
+    "legacy",
+    "vbx",
+    "consensus",
+    "moe",
+    "regression"
+  ],
+  "constraint_modes": [
+    "hard",
+    "soft",
+    "weighted",
+    "affinity"
+  ],
+  "criterion": "Primary paired Micro DER at collar 0.25, all overlaps. Compare B3 and B5 to A0. Require negative upper 95% bound and improvement on both ViYT and ViNatural before recommending a candidate. Diagnostic only."
+}

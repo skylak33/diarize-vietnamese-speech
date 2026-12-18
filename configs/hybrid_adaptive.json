@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "primary_encoder": "ft10",
+  "replication_encoder": "ft8",
+  "primary_collar": 0.25,
+  "secondary_collar": 0,
+  "baseline": "vad_consensus",
+  "target_micro_der": 0.09,
+  "decision": "Require micro DER below target, paired upper 95% delta below zero vs vad_consensus, and no increase without the single ELAN source. Historical diagnostic profile only.",
+  "fixed_primary": "refine_gate",
+  "sensitivity": [
+    "always_vad",
+    "always_silero",
+    "always_local",
+    "gate",
+    "agreement",
+    "leave_corpus_out",
+    "refine_vad",
+    "refine_gate"
+  ],
+  "folds": "hold out whole corpus and shared audio. No fitting on held-out metrics. Select minimum training micro DER at total collar 0.25 among policies in listed order, ties to first. Use same decision at zero collar.",
+  "selection_pool": [
+    "always_vad",
+    "always_silero",
+    "always_local",
+    "gate",
+    "agreement"
+  ],
+  "speaker_cost": 0.015,
+  "switch_margin": 0.02,
+  "min_pair_s": 0.5,
+  "min_overlap_fraction": 0.02,
+  "excess_speech": 0.08,
+  "weight_pilot": {
+    "ViYT-Diar": 8,
+    "ViNatural_manual_EAF": 4,
+    "ViMD_noise": 4,
+    "synthetic_clean": 4,
+    "vi-sommelier-v0-oriA": 4
+  },
+  "pilot_rule": "lexicographic audio hash within corpus, one recording per source group. Old FT 10 only. No ELAN long recording. No extrapolation to full profile."
+}
