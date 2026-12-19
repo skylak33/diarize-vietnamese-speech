@@ -13,6 +13,7 @@ from .adaptive_replay import PROFILES, LONG_SOURCE, evaluate, inputs, load_hyp
 from .assets import allowed, checked, read_rttm, rttm, waveform
 from .comparison_config import PROJECT, read_json, settings
 from .robust_turns import COMPONENT_SYSTEMS, SYSTEMS, variants
+from .overlap_gating import ONSET_SYSTEM
 from .segmentation import decode
 from .selection import ORDER
 from .summary import _aggregate, _paired, _write
@@ -32,7 +33,7 @@ def cached_activity(cache, meta, row):
 
 
 def replay(root, rows, locations, label="ft10", *, component_ablation=False,
-           v3=False, v3_cross_check=False, v3_local_bridge=False):
+           v3=False, v3_cross_check=False, v3_local_bridge=False, v3_native_onset=False):
     meta = read_json(root / PROFILES[label][0] / "run.json")
     config = read_json(PROJECT / "configs/hybrid_adaptive.json")
     cache = root / "cache"
@@ -53,6 +54,8 @@ def replay(root, rows, locations, label="ft10", *, component_ablation=False,
             options["v3_cross_check"] = True
         if v3_local_bridge:
             options["v3_local_bridge"] = True
+        if v3_native_onset:
+            options["v3_native_onset"] = True
         predictions, trace = variants(streams, wave, embeddings, windows, act, config,
                                       component_ablation=component_ablation, **options)
         elapsed = perf_counter() - start
@@ -139,7 +142,9 @@ def write_v3_pairs(scores, systems, out):
     if any(old not in systems for old, _ in comparisons):
         raise ValueError("Local bridge comparison requires its historical control")
     scopes = ["full", "without_long_source", "collapse_clean_donors"]
-    if comparisons:
+    if ONSET_SYSTEM in systems and "v3_joint" not in systems:
+        raise ValueError("Native onset comparison requires Joint")
+    if comparisons or ONSET_SYSTEM in systems:
         scopes.append("human")
     for scope in scopes:
         for collar in sorted({r["collar"] for r in scores}):
@@ -170,7 +175,7 @@ def write_v3_pairs(scores, systems, out):
             stats = {name: _aggregate(list(rows.values())) for name, rows in pool.items()}
             contrasts = [(base, s) for base in controls for s in systems]
             if "v3_joint" in systems:
-                contrasts.extend(("v3_joint", s) for s in CROSS_CHECKS if s in systems)
+                contrasts.extend(("v3_joint", s) for s in (*CROSS_CHECKS, ONSET_SYSTEM) if s in systems)
             contrasts.extend(comparisons)
             for baseline, candidate in contrasts:
                 pair, items = _paired(pool[baseline], pool[candidate],
@@ -195,7 +200,8 @@ def run(args, label):
 
     local_bridge = getattr(args, "v3_local_bridge", False)
     cross_check = getattr(args, "v3_cross_check", False) or local_bridge
-    v3 = getattr(args, "v3_overlap", False) or cross_check
+    native_onset = getattr(args, "v3_native_onset", False)
+    v3 = getattr(args, "v3_overlap", False) or cross_check or native_onset
     component_ablation = getattr(args, "component_ablation", False) or v3
     systems = SYSTEMS + COMPONENT_SYSTEMS if component_ablation else SYSTEMS
     if v3:
@@ -203,6 +209,8 @@ def run(args, label):
         experiments = V3_SYSTEMS + (CROSS_CHECKS if cross_check else ())
         if local_bridge:
             experiments += LOCAL_CHECKS
+        if native_onset:
+            experiments += (ONSET_SYSTEM,)
         systems += experiments
     meta, rows, locations = inputs(args, label)
     if component_ablation and 0 not in meta["config"]["collars"]:
@@ -223,6 +231,8 @@ def run(args, label):
         options["v3_cross_check"] = True
     if local_bridge:
         options["v3_local_bridge"] = True
+    if native_onset:
+        options["v3_native_onset"] = True
     for key, predictions, detail in replay(args.root, rows, locations, label,
                                              component_ablation=component_ablation, **options):
         if component_ablation and predictions["ablation_s1_o1_f1"] != predictions["v2_joint"]:
@@ -287,13 +297,15 @@ def main():
                         help="include opt-in V3 arms and their paired V2 controls")
     parser.add_argument("--v3-cross-check", action="store_true",
                         help="include V3, test V2 bridge recovery and pair agreement separately")
+    parser.add_argument("--v3-native-onset", action="store_true",
+                        help="clip a disputed Joint onset at the first unanimous native mask frame")
     parser.add_argument("--v3-local-bridge", action="store_true",
                         help="also restrict rescue to an emitted V2 bridge interval and speaker pair")
     parser.add_argument("--encoder", choices=("ft10", "ft8", "both"), default="both",
                         help="select available replay cache; default is historical both")
     args = parser.parse_args()
     args.v3_cross_check = args.v3_cross_check or args.v3_local_bridge
-    args.v3_overlap = args.v3_overlap or args.v3_cross_check
+    args.v3_overlap = args.v3_overlap or args.v3_cross_check or args.v3_native_onset
     cfg = settings()
     args.assets, args.root = allowed(cfg["assets"]), allowed(cfg["root"])
     args.config = read_json(PROJECT / "configs/hybrid_adaptive.json")
@@ -318,6 +330,11 @@ def main():
             legacy_overlap_control="ablation_s1_o1_f1",
             interpretation="cached development replay, not an independent holdout",
         )
+        if args.v3_native_onset:
+            protocol["v3_overlap"]["diagnostic_only"].append(ONSET_SYSTEM)
+            protocol["native_onset"] = dict(
+                control="v3_joint", rule="first unanimous native pair mask in the same Joint run",
+                no_anchor="preserve run", offset="unchanged", decisions="v3.v3_native_onset.onset_runs")
         if args.v3_local_bridge:
             protocol["v3_overlap"]["diagnostic_only"].extend(LOCAL_CHECKS)
             protocol["local_bridge"] = dict(

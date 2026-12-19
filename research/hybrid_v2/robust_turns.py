@@ -244,7 +244,7 @@ def recurrent(primary, local, duration, act, *, collect_bridges=False):
 
 
 def variants(streams, wave, embeddings, windows, activity, cfg, *, component_ablation=False,
-             v3=False, v3_cross_check=False, v3_local_bridge=False):
+             v3=False, v3_cross_check=False, v3_local_bridge=False, v3_native_onset=False):
     """Legacy outputs plus optional same-primary split/overlap/floor factorial arms."""
     duration = len(wave) / 16000
     decisions, trace = policies(streams, duration, cfg)
@@ -288,11 +288,12 @@ def variants(streams, wave, embeddings, windows, activity, cfg, *, component_abl
             stage_order=["guarded_split", "recurrent_overlap", "floor_trim"],
             historical_v2="v2", full_joint="ablation_s1_o1_f1", arms=arms,
         )
-    if v3 or v3_cross_check:
-        from .overlap_gating import V3_MODES, recover
+    if v3 or v3_cross_check or v3_native_onset:
+        from .overlap_gating import V3_MODES, ONSET_MODE, recover
 
         report["v3"] = {}
-        for mode in V3_MODES:
+        modes = (*V3_MODES, ONSET_MODE) if v3_native_onset else V3_MODES
+        for mode in modes:
             name = "v3_" + mode
             outputs[name], report["v3"][name] = recover(
                 fixed, local, duration, activity, quiet=quiet, mode=mode)

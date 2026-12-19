@@ -13,6 +13,8 @@ import numpy as np
 from .metrics import _intervals
 from .overlap_refine import EPS, _alignment, _union
 
+ONSET_MODE = "native_onset"
+ONSET_SYSTEM = "v3_" + ONSET_MODE
 V3_MODES = ("posterior", "joint", "hysteresis")
 V3_SYSTEMS = tuple("v3_" + mode for mode in V3_MODES)
 
@@ -107,6 +109,26 @@ def _coalesce_events(parts):
     return result
 
 
+def _refine_onset(parts, i, j):
+    """Move only a disputed prefix of one Joint run to its first unanimous frame.
+
+    The native masks vote for the count, never for a cross-window column ID.
+    No anchor means no timing correction, including for very short replies.
+    Keep the run intact across a primary switch if the mapped pair is stable.
+    """
+    # Joint and total sum the very same weights in the same order when all
+    # positive-weight chunks have a joint mask, giving a fraction of exactly 1.
+    anchor = next((k for k in range(i, j) if parts[k]["joint_fraction"] == 1.), None)
+    first = i if anchor is None else anchor
+    for k in range(i, first):
+        parts[k]["reason"] = "disputed_onset"
+    return dict(start=parts[i]["start"], end=parts[j - 1]["end"],
+                first_unanimous=None if anchor is None else parts[anchor]["start"],
+                refined_start=parts[first]["start"], pair=list(parts[i]["mapped_pair"]),
+                primary_change=any(parts[k]["primary"] != parts[i]["primary"]
+                                   for k in range(i + 1, j)))
+
+
 def recover(primary, local, duration, activity, *, quiet=(), mode="joint", config=None):
     """Start from V2 101; add only supported second identities, never bridge.
 
@@ -118,7 +140,7 @@ def recover(primary, local, duration, activity, *, quiet=(), mode="joint", confi
     """
     from .robust_turns import trim
 
-    if not isfinite(duration) or duration < 0 or mode not in V3_MODES:
+    if not isfinite(duration) or duration < 0 or mode not in (*V3_MODES, ONSET_MODE):
         raise ValueError("Invalid duration or V3 mode")
     cfg = GatingConfig() if config is None else GatingConfig(**config) if isinstance(config, dict) else config
     if not isinstance(cfg, GatingConfig):
@@ -179,6 +201,7 @@ def recover(primary, local, duration, activity, *, quiet=(), mode="joint", confi
             parts.append(dict(start=float(left), end=float(right), primary=tuple(p), local_pair=tuple(q),
                               mapped_pair=mapped, added_id=extra, reason=why, posterior=q2,
                               joint_fraction=fraction))
+    onset_runs = []
     i = 0
     while i < len(parts):
         if parts[i]["reason"] != "candidate":
@@ -194,6 +217,8 @@ def recover(primary, local, duration, activity, *, quiet=(), mode="joint", confi
         reason = "accepted" if seeded and length + EPS >= cfg.min_duration_s else "no_onset" if not seeded else "short_run"
         for row in parts[i:j]:
             row["reason"] = reason
+        if mode == ONSET_MODE and reason == "accepted":
+            onset_runs.append(_refine_onset(parts, i, j))
         i = j
     added = [(r["start"], r["end"], r["added_id"]) for r in parts if r["reason"] == "accepted"]
     rejected = Counter()
@@ -206,6 +231,8 @@ def recover(primary, local, duration, activity, *, quiet=(), mode="joint", confi
                  added=[dict(start=float(a), end=float(b), speaker=s) for a, b, s in _union(added)],
                  events=_coalesce_events(parts),
                  evidence_semantics="global simultaneity posterior plus native joint-count votes; identity from separate solo anchors")
+    if mode == ONSET_MODE:
+        trace["onset_runs"] = onset_runs
     return _union(baseline + added), trace
 
 
