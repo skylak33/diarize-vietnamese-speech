@@ -77,17 +77,22 @@ def _streams(args, encoder, seg, wave, identity, observations=None):
     return streams, cfg, local_info
 
 
-def select_variants(args, encoder, seg, wave, identity):
+def select_variants(args, encoder, seg, wave, identity, *, v3=False):
     from .robust_turns import variants
 
     observations = {}
     streams, cfg, _ = _streams(args, encoder, seg, wave, identity, observations)
-    return variants(streams, wave, cfg=cfg, **observations)
+    options = {"v3": True} if v3 else {}
+    return variants(streams, wave, cfg=cfg, **observations, **options)
 
 
 def select_one(args, encoder, seg, wave, identity):
     from .selection import choose
+    from .overlap_gating import V3_SYSTEMS
 
+    if args.policy in V3_SYSTEMS:
+        outputs, trace = select_variants(args, encoder, seg, wave, identity, v3=True)
+        return outputs[args.policy], dict(trace, policy=args.policy)
     if args.policy in ("v2_overlap", "v2_noise", "v2_joint"):
         outputs, trace = select_variants(args, encoder, seg, wave, identity)
         return outputs[args.policy], dict(trace, policy=args.policy)
@@ -110,6 +115,8 @@ def load_encoder(args):
 
 
 def main():
+    from .overlap_gating import V3_SYSTEMS
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("audio", type=Path)
     for name in ("segmentation", "weights", "output"):
@@ -123,7 +130,7 @@ def main():
     parser.add_argument("--architecture", choices=["A", "B", "vad", "select"], default="B")
     parser.add_argument("--backend", default=None)
     parser.add_argument("--policy", choices=["gate", "refine_gate", "refine_vad", "agreement", "refine_agreement",
-                                             "v2_overlap", "v2_noise", "v2_joint"],
+                                             "v2_overlap", "v2_noise", "v2_joint", *V3_SYSTEMS],
                         default=None)
     parser.add_argument("--overlap", choices=["single", "top2", "masks", "weighted"], default="masks")
     parser.add_argument("--constraint", choices=["none", "hard", "soft", "weighted", "affinity"], default="none")

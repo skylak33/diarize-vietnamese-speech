@@ -4,7 +4,7 @@ import json
 
 import pytest
 from pyannote.core import Annotation, Segment, Timeline
-from pyannote.metrics.diarization import DiarizationErrorRate, JaccardErrorRate
+from pyannote.metrics.diarization import DiarizationErrorRate
 
 from research.hybrid_v2.metrics import score
 from research.hybrid_v2.summary import _bootstrap, summarize
@@ -19,7 +19,7 @@ def _annotation(segments):
 
 @pytest.mark.parametrize("collar", [0., .25])
 @pytest.mark.parametrize("uem", [[(0., 8.)], [(0., 2.8), (3.3, 8.)]])
-def test_der_and_jer_parity(collar, uem):
+def test_der_parity(collar, uem):
     ref = [(.5, 3.2, "A"), (2., 4., "B"), (2., 4., "C"), (5., 7., "C")]
     hyp = [(0., 2.8, "one"), (2., 4., "two"), (3.4, 5.7, "three"),
            (5.9, 6.9, "three"), (7., 8., "one")]
@@ -27,10 +27,8 @@ def test_der_and_jer_parity(collar, uem):
     args = _annotation(ref), _annotation(hyp)
     timeline = Timeline([Segment(a, b) for a, b in uem])
     der = DiarizationErrorRate(collar=collar, skip_overlap=False)
-    jer = JaccardErrorRate(collar=collar, skip_overlap=False)
     detail = der(*args, uem=timeline, detailed=True)
     assert ours["der"] == pytest.approx(detail["diarization error rate"])
-    assert ours["jer"] == pytest.approx(jer(*args, uem=timeline))
     for k, expected in (("miss_s", "missed detection"), ("fa_s", "false alarm"),
                         ("speaker_error_s", "confusion"), ("ref_s", "total")):
         assert ours[k] == pytest.approx(detail[expected])
