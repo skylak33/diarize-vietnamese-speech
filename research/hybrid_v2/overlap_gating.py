@@ -210,14 +210,20 @@ def recover(primary, local, duration, activity, *, quiet=(), mode="joint", confi
 
 
 CROSS_CHECKS = ("v3_rescue", "v3_confirmed")
+LOCAL_CHECKS = ("v3_rescue_local", "v3_confirmed_local")
+BRIDGE_COMPARISONS = tuple(zip(CROSS_CHECKS, LOCAL_CHECKS, strict=True))
 
 
-def cross_check(base, legacy, joint, local, quiet, activity, duration, anchors, bridges):
+def cross_check(base, legacy, joint, local, quiet, activity, duration, anchors, bridges=0,
+                *, bridge_events=None):
     """Two diagnostics with the same acoustic thresholds as Joint.
 
     Rescue only when the V2 turn crossing supplies a missing identity and
     no known local identity conflicts. Confirmed additionally requires V2
     to support the same pair on every addition. Neither changes base (101).
+
+    None selects the historical recording-wide count. Any event sequence
+    selects the local experiment. An empty sequence permits no recovery.
     """
     cfg = GatingConfig()
     edges, probability = _activity(activity, duration)
@@ -230,6 +236,17 @@ def cross_check(base, legacy, joint, local, quiet, activity, duration, anchors, 
               for a, b, s in spans]
     tagged.extend((a, b, "floor") for a, b, _ in quiet)
     mapping = {row["local_id"]: row["global_id"] for row in anchors}
+    # Tag event indices, never concatenate speaker IDs to encode a pair.
+    # The interval sweep below cuts candidates at every bridge boundary.
+    pairs = {}
+    if bridge_events is not None:
+        for i, event in enumerate(bridge_events):
+            label = f"b{i}"
+            pairs[label] = frozenset(event["pair"])
+            if len(pairs[label]) != 2 or len(event["pair"]) != 2:
+                raise ValueError("A bridge must identify two distinct speakers")
+            tagged.append((event["start"], event["end"], label))
+    decisions = []
     rescued, confirmed = [], []
     veto_s = 0.
     for a, b, primary, labels, _ in _intervals(base, tagged + evidence, duration, 0., None):
@@ -243,15 +260,27 @@ def cross_check(base, legacy, joint, local, quiet, activity, duration, anchors, 
             else:
                 veto_s += b - a
             continue
-        if not bridges or "voice" not in labels or len(v2) != 2 or primary[0] not in v2:
+        if bridge_events is None and not bridges:
+            continue
+        if "voice" not in labels or len(v2) != 2 or primary[0] not in v2:
             continue
         local_ids = {s[1:] for s in labels if s.startswith("q")}
         known = {mapping[y] for y in local_ids if y in mapping}
-        # A regular V2 transfer requires two mapped local identities.
-        # With incomplete local evidence, only its bridge can supply a pair.
-        if len(local_ids) <= 2 and len(known) < 2 and known <= v2:
-            rescued.append((a, b, next(iter(v2 - set(primary)))))
-    return ({"v3_rescue": _union(joint + rescued),
-             "v3_confirmed": _union(base + confirmed + rescued)},
-            dict(rescued_s=sum(b-a for a, b, _ in rescued), veto_s=veto_s,
-                 rescued=_union(rescued)))
+        if len(local_ids) > 2 or len(known) >= 2 or not known <= v2:
+            continue
+        extra = next(iter(v2 - set(primary)))
+        if bridge_events is not None:
+            current = [tag for tag in labels if tag in pairs]
+            matching = [int(tag[1:]) for tag in current if pairs[tag] == v2]
+            reason = "matched" if matching else ("wrong_pair" if current else "no_bridge")
+            decisions.append(dict(start=a, end=b, pair=sorted(v2), added_id=extra,
+                                  event_indices=matching, reason=reason))
+            if not matching:
+                continue
+        rescued.append((a, b, extra))
+    trace = dict(rescued_s=sum(b-a for a, b, _ in rescued), veto_s=veto_s,
+                 rescued=_union(rescued))
+    if bridge_events is not None:
+        trace["decisions"] = decisions
+    rescue, confirm = LOCAL_CHECKS if bridge_events is not None else CROSS_CHECKS
+    return {rescue: _union(joint + rescued), confirm: _union(base + confirmed + rescued)}, trace

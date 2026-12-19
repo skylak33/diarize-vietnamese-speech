@@ -13,6 +13,7 @@ from .summary import _write, _aggregate
 FIELDS = ("tp_lost_s", "tp_gained_s", "fp_removed_s", "fp_added_s")
 LEGACY = "ablation_s1_o1_f1"
 JOINT = "v3_joint"
+HUMAN = {"ViYT-Diar", "ViNatural_manual_EAF", LONG_SOURCE}
 
 
 def overlap_changes(reference, before, after, duration, uem=None):
@@ -53,6 +54,8 @@ def audit(folder, rows):
         raise ValueError("Incomplete paired set")
     pairs = [(LEGACY, s) for s in methods if s.startswith("v3_")]
     pairs += [(JOINT, s) for s in methods if s.startswith("v3_") and s != JOINT]
+    from .overlap_gating import BRIDGE_COMPARISONS
+    pairs.extend((old, new) for old, new in BRIDGE_COMPARISONS if new in methods)
     details = []
     for row in rows:
         key = row["key"]
@@ -77,12 +80,11 @@ def audit(folder, rows):
                                 delta_der_pp=delta, baseline_der=left["der"],
                                 candidate_der=right["der"], **changes))
     summary, effects = [], []
-    human = {"ViYT-Diar", "ViNatural_manual_EAF", LONG_SOURCE}
     scopes = {
         "full": rows,
         "without_long_source": [r for r in rows if r["dataset"] != LONG_SOURCE],
-        "human": [r for r in rows if r["dataset"] in human],
-        "human_without_long_source": [r for r in rows if r["dataset"] in human - {LONG_SOURCE}],
+        "human": [r for r in rows if r["dataset"] in HUMAN],
+        "human_without_long_source": [r for r in rows if r["dataset"] in HUMAN - {LONG_SOURCE}],
     }
     for scope, selected in scopes.items():
         subset = [r["key"] for r in selected]

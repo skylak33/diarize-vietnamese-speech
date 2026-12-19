@@ -31,7 +31,8 @@ def cached_activity(cache, meta, row):
     return act, key
 
 
-def replay(root, rows, locations, label="ft10", *, component_ablation=False, v3=False, v3_cross_check=False):
+def replay(root, rows, locations, label="ft10", *, component_ablation=False,
+           v3=False, v3_cross_check=False, v3_local_bridge=False):
     meta = read_json(root / PROFILES[label][0] / "run.json")
     config = read_json(PROJECT / "configs/hybrid_adaptive.json")
     cache = root / "cache"
@@ -50,6 +51,8 @@ def replay(root, rows, locations, label="ft10", *, component_ablation=False, v3=
         options = {"v3": True} if v3 else {}
         if v3_cross_check:
             options["v3_cross_check"] = True
+        if v3_local_bridge:
+            options["v3_local_bridge"] = True
         predictions, trace = variants(streams, wave, embeddings, windows, act, config,
                                       component_ablation=component_ablation, **options)
         elapsed = perf_counter() - start
@@ -129,13 +132,24 @@ def write_v3_pairs(scores, systems, out):
     fields = ("micro_der", "miss", "fa", "speaker_error", "jer", "overlap_der",
               "nonoverlap_der", "overlap_precision", "overlap_recall", "overlap_f1",
               "count_accuracy", "count_mae")
-    for scope in ("full", "without_long_source", "collapse_clean_donors"):
+    from .overlap_gating import BRIDGE_COMPARISONS, CROSS_CHECKS
+    from .v3_overlap_audit import HUMAN
+
+    comparisons = [(old, new) for old, new in BRIDGE_COMPARISONS if new in systems]
+    if any(old not in systems for old, _ in comparisons):
+        raise ValueError("Local bridge comparison requires its historical control")
+    scopes = ["full", "without_long_source", "collapse_clean_donors"]
+    if comparisons:
+        scopes.append("human")
+    for scope in scopes:
         for collar in sorted({r["collar"] for r in scores}):
             pool = {system: {} for system in (*controls, *systems)}
             for row in scores:
                 if row["collar"] != collar or row["system"] not in pool:
                     continue
                 if scope == "without_long_source" and row["corpus"] == LONG_SOURCE:
+                    continue
+                if scope == "human" and row["corpus"] not in HUMAN:
                     continue
                 key = row["corpus"], row["recording"]
                 bucket = pool[row["system"]]
@@ -156,8 +170,8 @@ def write_v3_pairs(scores, systems, out):
             stats = {name: _aggregate(list(rows.values())) for name, rows in pool.items()}
             contrasts = [(base, s) for base in controls for s in systems]
             if "v3_joint" in systems:
-                from .overlap_gating import CROSS_CHECKS
                 contrasts.extend(("v3_joint", s) for s in CROSS_CHECKS if s in systems)
+            contrasts.extend(comparisons)
             for baseline, candidate in contrasts:
                 pair, items = _paired(pool[baseline], pool[candidate],
                                       dict(scope=scope, collar=collar, baseline=baseline,
@@ -179,13 +193,16 @@ def run(args, label):
     from .comparison import summarize, validate_hyp
     from .summary import _plot
 
-    cross_check = getattr(args, "v3_cross_check", False)
+    local_bridge = getattr(args, "v3_local_bridge", False)
+    cross_check = getattr(args, "v3_cross_check", False) or local_bridge
     v3 = getattr(args, "v3_overlap", False) or cross_check
     component_ablation = getattr(args, "component_ablation", False) or v3
     systems = SYSTEMS + COMPONENT_SYSTEMS if component_ablation else SYSTEMS
     if v3:
-        from .overlap_gating import V3_SYSTEMS, CROSS_CHECKS
+        from .overlap_gating import V3_SYSTEMS, CROSS_CHECKS, LOCAL_CHECKS
         experiments = V3_SYSTEMS + (CROSS_CHECKS if cross_check else ())
+        if local_bridge:
+            experiments += LOCAL_CHECKS
         systems += experiments
     meta, rows, locations = inputs(args, label)
     if component_ablation and 0 not in meta["config"]["collars"]:
@@ -204,6 +221,8 @@ def run(args, label):
     options = {"v3": True} if v3 else {}
     if cross_check:
         options["v3_cross_check"] = True
+    if local_bridge:
+        options["v3_local_bridge"] = True
     for key, predictions, detail in replay(args.root, rows, locations, label,
                                              component_ablation=component_ablation, **options):
         if component_ablation and predictions["ablation_s1_o1_f1"] != predictions["v2_joint"]:
@@ -268,9 +287,12 @@ def main():
                         help="include opt-in V3 arms and their paired V2 controls")
     parser.add_argument("--v3-cross-check", action="store_true",
                         help="include V3, test V2 bridge recovery and pair agreement separately")
+    parser.add_argument("--v3-local-bridge", action="store_true",
+                        help="also restrict rescue to an emitted V2 bridge interval and speaker pair")
     parser.add_argument("--encoder", choices=("ft10", "ft8", "both"), default="both",
                         help="select available replay cache; default is historical both")
     args = parser.parse_args()
+    args.v3_cross_check = args.v3_cross_check or args.v3_local_bridge
     args.v3_overlap = args.v3_overlap or args.v3_cross_check
     cfg = settings()
     args.assets, args.root = allowed(cfg["assets"]), allowed(cfg["root"])
@@ -286,7 +308,7 @@ def main():
             interpretation="exploratory matched conditional effects",
         )
     if args.v3_overlap:
-        from .overlap_gating import V3_SYSTEMS, CROSS_CHECKS
+        from .overlap_gating import V3_SYSTEMS, CROSS_CHECKS, LOCAL_CHECKS
         protocol.update(primary="v3_joint", baseline="ablation_s1_o1_f1",
                         primary_collar=0., secondary_collar=.25, skip_overlap=False,
                         jer="uncollared UEM, separate Jaccard assignment")
@@ -296,6 +318,12 @@ def main():
             legacy_overlap_control="ablation_s1_o1_f1",
             interpretation="cached development replay, not an independent holdout",
         )
+        if args.v3_local_bridge:
+            protocol["v3_overlap"]["diagnostic_only"].extend(LOCAL_CHECKS)
+            protocol["local_bridge"] = dict(
+                comparisons=dict(zip(CROSS_CHECKS, LOCAL_CHECKS, strict=True)),
+                condition="same unordered global pair on emitted, half-open V2 bridge spans",
+                source="joint.bridge_events", decisions="v3_local_bridge.decisions")
     (args.output / "protocol.json").write_text(json.dumps(protocol, indent=2), encoding="utf-8")
     for label in (("ft10", "ft8") if args.encoder == "both" else (args.encoder,)):
         run(args, label)
