@@ -13,6 +13,7 @@ from .adaptive_replay import PROFILES, LONG_SOURCE, evaluate, inputs, load_hyp
 from .assets import allowed, checked, read_rttm, rttm, waveform
 from .comparison_config import PROJECT, read_json, settings
 from .robust_turns import COMPONENT_SYSTEMS, SYSTEMS, variants
+from .overlap_gating import ONSET_SYSTEM
 from .segmentation import decode
 from .selection import ORDER
 from .summary import _aggregate, _paired, _write
@@ -31,7 +32,8 @@ def cached_activity(cache, meta, row):
     return act, key
 
 
-def replay(root, rows, locations, label="ft10", *, component_ablation=False):
+def replay(root, rows, locations, label="ft10", *, component_ablation=False,
+           v3=False, v3_cross_check=False, v3_local_bridge=False, v3_native_onset=False):
     meta = read_json(root / PROFILES[label][0] / "run.json")
     config = read_json(PROJECT / "configs/hybrid_adaptive.json")
     cache = root / "cache"
@@ -47,8 +49,15 @@ def replay(root, rows, locations, label="ft10", *, component_ablation=False):
             embeddings = data["x"]
         wave = waveform(row)
         start = perf_counter()
+        options = {"v3": True} if v3 else {}
+        if v3_cross_check:
+            options["v3_cross_check"] = True
+        if v3_local_bridge:
+            options["v3_local_bridge"] = True
+        if v3_native_onset:
+            options["v3_native_onset"] = True
         predictions, trace = variants(streams, wave, embeddings, windows, act, config,
-                                      component_ablation=component_ablation)
+                                      component_ablation=component_ablation, **options)
         elapsed = perf_counter() - start
         # The baseline has to match down to the original RTTM rounding.
         if rttm(predictions["v2"], key) != (saved / (key + ".rttm")).read_text(encoding="utf-8-sig"):
@@ -120,12 +129,89 @@ def write_component_pairs(scores, out):
     _write(out, "component_paired_deltas", deltas)
 
 
+def write_v3_pairs(scores, systems, out):
+    results, details = [], []
+    controls = ("ablation_s1_o0_f1", "ablation_s1_o1_f1")
+    fields = ("micro_der", "miss", "fa", "speaker_error", "jer", "overlap_der",
+              "nonoverlap_der", "overlap_precision", "overlap_recall", "overlap_f1",
+              "count_accuracy", "count_mae")
+    from .overlap_gating import BRIDGE_COMPARISONS, CROSS_CHECKS
+    from .v3_overlap_audit import HUMAN
+
+    comparisons = [(old, new) for old, new in BRIDGE_COMPARISONS if new in systems]
+    if any(old not in systems for old, _ in comparisons):
+        raise ValueError("Local bridge comparison requires its historical control")
+    scopes = ["full", "without_long_source", "collapse_clean_donors"]
+    if ONSET_SYSTEM in systems and "v3_joint" not in systems:
+        raise ValueError("Native onset comparison requires Joint")
+    if comparisons or ONSET_SYSTEM in systems:
+        scopes.append("human")
+    for scope in scopes:
+        for collar in sorted({r["collar"] for r in scores}):
+            pool = {system: {} for system in (*controls, *systems)}
+            for row in scores:
+                if row["collar"] != collar or row["system"] not in pool:
+                    continue
+                if scope == "without_long_source" and row["corpus"] == LONG_SOURCE:
+                    continue
+                if scope == "human" and row["corpus"] not in HUMAN:
+                    continue
+                key = row["corpus"], row["recording"]
+                bucket = pool[row["system"]]
+                if key in bucket:
+                    raise ValueError(f"Duplicate V3 score: {key}")
+                if scope == "collapse_clean_donors" and row["corpus"] == "synthetic_clean":
+                    row = dict(row, group="all_clean_donors")
+                bucket[key] = row
+            anchor = pool[controls[0]]
+            if any(bucket.keys() != anchor.keys() for bucket in pool.values()):
+                raise ValueError("Incomplete matched V3 profile")
+            if not anchor:
+                continue
+            for bucket in pool.values():
+                if any(bucket[k][field] != anchor[k][field] for k in anchor
+                       for field in ("audio_sha256", "reference_sha256")):
+                    raise ValueError("Mismatched V3 inputs or references")
+            stats = {name: _aggregate(list(rows.values())) for name, rows in pool.items()}
+            contrasts = [(base, s) for base in controls for s in systems]
+            if "v3_joint" in systems:
+                contrasts.extend(("v3_joint", s) for s in (*CROSS_CHECKS, ONSET_SYSTEM) if s in systems)
+            contrasts.extend(comparisons)
+            for baseline, candidate in contrasts:
+                pair, items = _paired(pool[baseline], pool[candidate],
+                                      dict(scope=scope, collar=collar, baseline=baseline,
+                                           system=candidate))
+                if pair is None:
+                    continue
+                for field in fields:
+                    a, b = stats[baseline][field], stats[candidate][field]
+                    pair["baseline_" + field], pair["candidate_" + field] = a, b
+                    pair["delta_" + field] = None if a is None or b is None else b-a
+                results.append(pair)
+                if scope == "full":
+                    details.extend(items)
+    _write(out, "v3_paired", results)
+    _write(out, "v3_paired_deltas", details)
+
+
 def run(args, label):
     from .comparison import summarize, validate_hyp
     from .summary import _plot
 
-    component_ablation = getattr(args, "component_ablation", False)
+    local_bridge = getattr(args, "v3_local_bridge", False)
+    cross_check = getattr(args, "v3_cross_check", False) or local_bridge
+    native_onset = getattr(args, "v3_native_onset", False)
+    v3 = getattr(args, "v3_overlap", False) or cross_check or native_onset
+    component_ablation = getattr(args, "component_ablation", False) or v3
     systems = SYSTEMS + COMPONENT_SYSTEMS if component_ablation else SYSTEMS
+    if v3:
+        from .overlap_gating import V3_SYSTEMS, CROSS_CHECKS, LOCAL_CHECKS
+        experiments = V3_SYSTEMS + (CROSS_CHECKS if cross_check else ())
+        if local_bridge:
+            experiments += LOCAL_CHECKS
+        if native_onset:
+            experiments += (ONSET_SYSTEM,)
+        systems += experiments
     meta, rows, locations = inputs(args, label)
     if component_ablation and 0 not in meta["config"]["collars"]:
         raise ValueError("Component ablation requires a zero-collar score")
@@ -140,8 +226,15 @@ def run(args, label):
         (out / "rttm" / system).mkdir(parents=True)
     by_id = {r["key"]: r for r in rows}
     trace = []
+    options = {"v3": True} if v3 else {}
+    if cross_check:
+        options["v3_cross_check"] = True
+    if local_bridge:
+        options["v3_local_bridge"] = True
+    if native_onset:
+        options["v3_native_onset"] = True
     for key, predictions, detail in replay(args.root, rows, locations, label,
-                                             component_ablation=component_ablation):
+                                             component_ablation=component_ablation, **options):
         if component_ablation and predictions["ablation_s1_o1_f1"] != predictions["v2_joint"]:
             raise ValueError(f"Full ablation does not match v2_joint for {key}")
         for system in systems:
@@ -189,6 +282,9 @@ def run(args, label):
     _write(out, "paired_without_long_source", differences)
     if component_ablation:
         write_component_pairs(scores, out)
+    if v3:
+        write_v3_pairs(scores, experiments, out)
+        overall = [r for r in aggregates if r["collar"] == 0 and r["corpus"] == "ALL"]
     print(label, [(r["system"], round(100*r["micro_der"], 4)) for r in overall], flush=True)
 
 
@@ -197,22 +293,56 @@ def main():
     parser.add_argument("--output", type=allowed, required=True)
     parser.add_argument("--component-ablation", action="store_true",
                         help="report eight matched split, overlap and floor combinations")
+    parser.add_argument("--v3-overlap", action="store_true",
+                        help="include opt-in V3 arms and their paired V2 controls")
+    parser.add_argument("--v3-cross-check", action="store_true",
+                        help="include V3, test V2 bridge recovery and pair agreement separately")
+    parser.add_argument("--v3-native-onset", action="store_true",
+                        help="clip a disputed Joint onset at the first unanimous native mask frame")
+    parser.add_argument("--v3-local-bridge", action="store_true",
+                        help="also restrict rescue to an emitted V2 bridge interval and speaker pair")
+    parser.add_argument("--encoder", choices=("ft10", "ft8", "both"), default="both",
+                        help="select available replay cache; default is historical both")
     args = parser.parse_args()
+    args.v3_cross_check = args.v3_cross_check or args.v3_local_bridge
+    args.v3_overlap = args.v3_overlap or args.v3_cross_check or args.v3_native_onset
     cfg = settings()
     args.assets, args.root = allowed(cfg["assets"]), allowed(cfg["root"])
     args.config = read_json(PROJECT / "configs/hybrid_adaptive.json")
     args.output.mkdir(parents=True, exist_ok=False)
     protocol = dict(config=args.config, primary="v2_joint", baseline="v2",
                     hashes={p.name: sha256(p) for p in Path(__file__).parent.glob("*.py")})
-    if args.component_ablation:
+    if args.component_ablation or args.v3_overlap:
         protocol["component_ablation"] = dict(
             systems=list(COMPONENT_SYSTEMS), baseline="ablation_s0_o0_f0",
             source="selected primary before historical V2 overlap refinement",
             operation_order=["guarded_split", "recurrent_overlap", "floor_trim"],
             interpretation="exploratory matched conditional effects",
         )
+    if args.v3_overlap:
+        from .overlap_gating import V3_SYSTEMS, CROSS_CHECKS, LOCAL_CHECKS
+        protocol.update(primary="v3_joint", baseline="ablation_s1_o1_f1",
+                        primary_collar=0., secondary_collar=.25, skip_overlap=False,
+                        jer="uncollared UEM, separate Jaccard assignment")
+        protocol["v3_overlap"] = dict(
+            systems=list(V3_SYSTEMS), baseline="ablation_s1_o0_f1",
+            diagnostic_only=list(CROSS_CHECKS) if args.v3_cross_check else [],
+            legacy_overlap_control="ablation_s1_o1_f1",
+            interpretation="cached development replay, not an independent holdout",
+        )
+        if args.v3_native_onset:
+            protocol["v3_overlap"]["diagnostic_only"].append(ONSET_SYSTEM)
+            protocol["native_onset"] = dict(
+                control="v3_joint", rule="first unanimous native pair mask in the same Joint run",
+                no_anchor="preserve run", offset="unchanged", decisions="v3.v3_native_onset.onset_runs")
+        if args.v3_local_bridge:
+            protocol["v3_overlap"]["diagnostic_only"].extend(LOCAL_CHECKS)
+            protocol["local_bridge"] = dict(
+                comparisons=dict(zip(CROSS_CHECKS, LOCAL_CHECKS, strict=True)),
+                condition="same unordered global pair on emitted, half-open V2 bridge spans",
+                source="joint.bridge_events", decisions="v3_local_bridge.decisions")
     (args.output / "protocol.json").write_text(json.dumps(protocol, indent=2), encoding="utf-8")
-    for label in ("ft10", "ft8"):
+    for label in (("ft10", "ft8") if args.encoder == "both" else (args.encoder,)):
         run(args, label)
 
 

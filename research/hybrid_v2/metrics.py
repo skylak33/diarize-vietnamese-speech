@@ -1,10 +1,12 @@
-"""Exact interval scoring with one speaker mapping per recording.
+"""Exact interval scoring with separate DER and Jaccard-optimal JER assignments.
 
-Rates are fractions, undefined ratios are None. UEM defaults to the full waveform.
-DER, JER and binary detection exclude collars of total width 'collar' around
-reference boundaries. Counts, coverage and boundary geometry describe what
-was actually emitted, before collars. A repeated speaker is counted only once
-at a given time. Multiple different speakers may be active simultaneously.
+Rates are fractions. Undefined ratios are None except dscore's JER empty-input
+convention: silence versus silence is zero, reference silence versus speech is one.
+UEM defaults to the full waveform. DER and binary detection exclude reference
+collars of total width 'collar' (half on each side). JER uses uncollared UEM, like
+dscore, but exact intervals rather than a sampled frame grid. Counts, coverage and
+boundary geometry also describe the uncollared output. Repeated segments of one
+speaker count once; different speakers may be active simultaneously.
 """
 
 from collections import Counter, defaultdict
@@ -96,8 +98,7 @@ def _boundary_errors(ref, hyp):
     return distances
 
 
-def _mapping(scored):
-    """Hungarian assignment maximizing total coactivity, also used for JER."""
+def _speaker_statistics(scored):
     ref, hyp, coactivity = Counter(), Counter(), Counter()
     for length, r, h in scored:
         for i in r:
@@ -112,16 +113,29 @@ def _mapping(scored):
     intersections = np.zeros((len(rows), len(cols)))
     for (i, j), length in coactivity.items():
         intersections[ri[i], hi[j]] = length
-    mapping = {}
-    # Unmatched reference speakers contribute one Jaccard error each.
-    jer_sum = float(len(rows))
-    for i, j in zip(*linear_sum_assignment(-intersections)):
-        a, b = rows[i], cols[j]
-        common = coactivity[a, b]
-        if common:
-            mapping[b] = a
-            jer_sum -= common / (ref[a] + hyp[b] - common)
-    return mapping, max(0., jer_sum), len(rows)
+    return rows, cols, ref, hyp, intersections
+
+
+def _mapping(scored):
+    """DER assignment maximizing coactivity on the DER scoring support."""
+    rows, cols, _, _, intersections = _speaker_statistics(scored)
+    return {cols[j]: rows[i] for i, j in zip(*linear_sum_assignment(-intersections))
+            if intersections[i, j] > 0.}
+
+
+def _jer(scored):
+    """Jaccard-optimal loss sum and reference-speaker count, without a collar."""
+    rows, cols, ref, hyp, intersections = _speaker_statistics(scored)
+    if not rows or not cols:
+        return float(len(rows)), len(rows)
+    unions = (np.array([ref[s] for s in rows])[:, None]
+              + np.array([hyp[s] for s in cols])[None, :] - intersections)
+    costs = 1. - np.divide(intersections, unions, out=np.zeros_like(intersections),
+                           where=unions > 0.)
+    losses = np.ones(len(rows))
+    i, j = linear_sum_assignment(costs)
+    losses[i] = costs[i, j]
+    return float(np.clip(losses, 0., 1.).sum()), len(rows)
 
 
 def ratio(num, den):
@@ -132,7 +146,8 @@ def rates(stats):
     """Compute recording or pooled rates from additive sufficient statistics."""
     out = {k: ratio(stats[k + "_s"], stats["ref_s"])
            for k in ("der", "miss", "fa", "speaker_error")}
-    out["jer"] = ratio(stats["jer_sum"], stats["jer_n"])
+    out["jer"] = (stats["jer_sum"] / stats["jer_n"] if stats["jer_n"]
+                  else float(stats["covered_s"] > 0.))
     for kind in ("overlap", "nonoverlap"):
         out[kind + "_der"] = ratio(stats[kind + "_error_s"], stats[kind + "_ref_s"])
     for kind in ("speech", "overlap"):
@@ -153,7 +168,8 @@ def score(ref, hyp, duration, collar, uem=None):
     """Score (start, end, speaker) triples on [0, duration), in seconds.
 
     Optional UEM is a union of (start, end) intervals clipped to the recording.
-    Boundary and count statistics use the same UEM, without reference collars.
+    JER, boundary and count statistics use the UEM without reference collars.
+    JER uses its own Jaccard-cost assignment; DER retains a coactivity assignment.
     Nonoverlap includes silence, so all false alarms enter exactly one region.
     Each region keeps the global mapping. Binary misses are wall-clock seconds,
     whereas DER component numerators and denominators are speaker-seconds.
@@ -162,7 +178,8 @@ def score(ref, hyp, duration, collar, uem=None):
         raise ValueError("Invalid duration or collar")
     intervals = list(_intervals(ref, hyp, float(duration), float(collar), uem))
     scored = [(b - a, r, h) for a, b, r, h, keep in intervals if keep]
-    mapping, jer_sum, jer_n = _mapping(scored)
+    mapping = _mapping(scored)
+    jer_sum, jer_n = _jer([(b - a, r, h) for a, b, r, h, _ in intervals])
     nr = len({s for _, _, r, _, _ in intervals for s in r})
     nh = len({s for _, _, _, h, _ in intervals for s in h})
     stats = dict(ref_count=nr, hyp_count=nh, count_accuracy=int(nr == nh),

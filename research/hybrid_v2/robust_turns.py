@@ -164,7 +164,7 @@ def confidence(act, a, b):
     return float(spans @ act.overlap[i:j] / (b - a))
 
 
-def recurrent(primary, local, duration, act):
+def recurrent(primary, local, duration, act, *, collect_bridges=False):
     """Transfer repeated aligned pairs and bridge well-supported turn crossings."""
     cells = list(_intervals(primary, local, duration, 0., None))
     mapping, index = _alignment(cells)
@@ -199,6 +199,7 @@ def recurrent(primary, local, duration, act):
     # Count evidence can survive even if local identities were merged. Only use
     # a pair independently identified immediately before and after the crossing.
     bridges = 0
+    bridge_events = []
     if len({s for _, _, s in primary}) > 1:
         changes = np.diff(np.asarray(act.overlap) >= .5, prepend=False, append=False)
         for i, j in np.flatnonzero(changes).reshape(-1, 2):
@@ -227,12 +228,23 @@ def recurrent(primary, local, duration, act):
             if any(start < b and end > a and s not in (x, y) for start, end, s in output):
                 continue
             output.extend((s, t, y if p[0] == x else x) for s, t, p in inside)
+            if collect_bridges:
+                # The count peak [a, b) can include gaps with no primary label.
+                # Trace only emitted pieces on the same ns clock as _intervals.
+                spans = [(round(s, 9), round(t, 9), "bridge") for s, t, _ in inside
+                         if round(s, 9) < round(t, 9)]
+                for start, end, _ in _union(spans):
+                    bridge_events.append(dict(bridge_index=bridges, start=start, end=end,
+                                              pair=sorted((x, y))))
             bridges += 1
-    return _union(output), dict(eligible=len(eligible), accepted=accepted,
-                                distant=remote, bridges=bridges)
+    trace = dict(eligible=len(eligible), accepted=accepted, distant=remote, bridges=bridges)
+    if collect_bridges:
+        trace["bridge_events"] = bridge_events
+    return _union(output), trace
 
 
-def variants(streams, wave, embeddings, windows, activity, cfg, *, component_ablation=False):
+def variants(streams, wave, embeddings, windows, activity, cfg, *, component_ablation=False,
+             v3=False, v3_cross_check=False, v3_local_bridge=False, v3_native_onset=False):
     """Legacy outputs plus optional same-primary split/overlap/floor factorial arms."""
     duration = len(wave) / 16000
     decisions, trace = policies(streams, duration, cfg)
@@ -242,15 +254,18 @@ def variants(streams, wave, embeddings, windows, activity, cfg, *, component_abl
     power = frame_power(wave)
     fixed, split = repair(primary, power, embeddings, windows, activity)
     local = streams[LOCAL]
+    v3_cross_check = v3_cross_check or v3_local_bridge
+    trace_options = {"collect_bridges": True} if v3_local_bridge else {}
     if selected == LOCAL:
         overlap, details = primary, {"kept_local": True}
     else:
-        overlap, details = recurrent(primary, local, duration, activity)
+        overlap, details = recurrent(primary, local, duration, activity,
+                                     **(trace_options if fixed is primary else {}))
     if fixed is primary:
         noise, joint, combined = baseline, overlap, details
     else:
         noise = fixed
-        joint, combined = recurrent(fixed, local, duration, activity)
+        joint, combined = recurrent(fixed, local, duration, activity, **trace_options)
     quiet = floor_intervals(power, streams[SILERO], duration)
     combined = dict(combined, floor_candidate_s=sum(b-a for a, b, _ in quiet))
     outputs = dict(v2=baseline, v2_overlap=overlap, v2_noise=trim(noise, quiet, duration),
@@ -273,4 +288,25 @@ def variants(streams, wave, embeddings, windows, activity, cfg, *, component_abl
             stage_order=["guarded_split", "recurrent_overlap", "floor_trim"],
             historical_v2="v2", full_joint="ablation_s1_o1_f1", arms=arms,
         )
+    if v3 or v3_cross_check or v3_native_onset:
+        from .overlap_gating import V3_MODES, ONSET_MODE, recover
+
+        report["v3"] = {}
+        modes = (*V3_MODES, ONSET_MODE) if v3_native_onset else V3_MODES
+        for mode in modes:
+            name = "v3_" + mode
+            outputs[name], report["v3"][name] = recover(
+                fixed, local, duration, activity, quiet=quiet, mode=mode)
+        if v3_cross_check:
+            from .overlap_gating import cross_check
+
+            common = (trim(fixed, quiet, duration), outputs["v2_joint"], outputs["v3_joint"],
+                      local, quiet, activity, duration, report["v3"]["v3_joint"]["mapping"])
+            additions, report["v3_cross_check"] = cross_check(*common, combined.get("bridges", 0))
+            outputs.update(additions)
+            if v3_local_bridge:
+                # Use only the recurrence that produced arm 111, after any split.
+                additions, report["v3_local_bridge"] = cross_check(
+                    *common, bridge_events=combined.get("bridge_events", ()))
+                outputs.update(additions)
     return outputs, report
