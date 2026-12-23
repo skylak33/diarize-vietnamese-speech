@@ -1,0 +1,8 @@
+# Use a matching torch/torchaudio pair for the target device.
+-r ../../requirements.txt
+pyannote.audio==4.0.4
+pyannote.metrics==4.2.0
+silero-vad==6.2.3
+psutil>=6
+catboost==1.2.10
+joblib>=1.4
